@@ -1,0 +1,6 @@
+{
+  "name": "BuildStudio",
+  "description": "Interactive AI-powered development studio to design, build, preview, debug, and export complete web projects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
