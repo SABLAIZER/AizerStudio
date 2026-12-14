@@ -27,12 +27,32 @@ export interface ChatAttachment {
   previewUrl?: string;
 }
 
+export interface GroundingSource {
+  title: string;
+  uri: string;
+  platform?: string;
+}
+
+export interface GeneratedMedia {
+  id: string;
+  kind: 'image' | 'video';
+  url: string;
+  mimeType: string;
+  prompt?: string;
+  aspectRatio?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   timestamp: number;
   attachments?: ChatAttachment[];
+  generatedMedia?: GeneratedMedia[];
+  mediaStatus?: string;
+  sources?: GroundingSource[];
+  searchQueries?: string[];
+  searchStatus?: string;
   fileChanges?: FileChangeLog[];
   tasksSnapshot?: ProjectTask[];
   checkpointFiles?: VirtualFile[];

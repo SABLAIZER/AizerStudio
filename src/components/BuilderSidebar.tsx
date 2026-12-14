@@ -66,6 +66,7 @@ interface BuilderSidebarProps {
   auditError: string | null;
   onRefreshSuggestions: (msgId: string) => Promise<void>;
   isRefreshingSuggestions: boolean;
+  onRetryLast: () => void;
 }
 
 const QUICK_SUGGESTIONS = [
@@ -134,6 +135,7 @@ function AssistantTurnBlock({
   onRefreshSuggestions,
   isRefreshingSuggestions,
   isGlobalStreaming,
+  onRetryLast,
 }: {
   msg: ChatMessage;
   isStreamingMsg: boolean;
@@ -148,6 +150,7 @@ function AssistantTurnBlock({
   onRefreshSuggestions: (msgId: string) => Promise<void>;
   isRefreshingSuggestions: boolean;
   isGlobalStreaming: boolean;
+  onRetryLast: () => void;
 }) {
   const [cardExpanded, setCardExpanded] = useState(true);
   const [confirmRestore, setConfirmRestore] = useState(false);
@@ -355,9 +358,21 @@ function AssistantTurnBlock({
       )}
 
       {msg.error ? (
-        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{msg.error}</span>
+        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{msg.error}</span>
+          </div>
+          {isLastMessage && !isStreamingMsg && !isGlobalStreaming && (
+            <button
+              type="button"
+              onClick={onRetryLast}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-medium hover:bg-red-700 transition-colors shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Retry</span>
+            </button>
+          )}
         </div>
       ) : (
         <FormattedMessage
@@ -488,6 +503,7 @@ export default function BuilderSidebar({
   auditError,
   onRefreshSuggestions,
   isRefreshingSuggestions,
+  onRetryLast,
 }: BuilderSidebarProps) {
   const [promptInput, setPromptInput] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
@@ -640,7 +656,7 @@ export default function BuilderSidebar({
         </div>
 
         <span className="text-[11px] text-slate-500 dark:text-[#9AA0A6] tabular-nums">
-          {model === 'gemini-4-hydrogen' ? 'Hydrogen Flash' : 'Flash Lite'}
+          {model === 'gemini-4-hydrogen' ? 'Aizer Pro' : 'Aizer Fast'}
         </span>
       </div>
 
@@ -737,6 +753,7 @@ export default function BuilderSidebar({
                         onRefreshSuggestions={onRefreshSuggestions}
                         isRefreshingSuggestions={isRefreshingSuggestions}
                         isGlobalStreaming={isStreaming}
+                        onRetryLast={onRetryLast}
                       />
                     )}
                   </div>
@@ -964,8 +981,8 @@ export default function BuilderSidebar({
                       aria-label="Select model"
                       className="px-2 py-1 text-[11px] font-medium bg-slate-100 dark:bg-[#222428] text-slate-700 dark:text-[#C4C7C5] border border-slate-200 dark:border-[#34373D] rounded-lg focus:outline-none cursor-pointer"
                     >
-                      <option value="gemini-4-hydrogen">Hydrogen Flash</option>
-                      <option value="gemini-3.5-flash-lite">Flash Lite</option>
+                      <option value="gemini-4-hydrogen">Aizer Pro</option>
+                      <option value="gemini-3.5-flash-lite">Aizer Fast</option>
                     </select>
 
                     {model === 'gemini-4-hydrogen' && (

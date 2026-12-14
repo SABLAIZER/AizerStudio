@@ -25,6 +25,8 @@ import type {
   ChatAttachment,
   ChatMessage,
   ConsoleEntry,
+  GeneratedMedia,
+  GroundingSource,
   ModelId,
   Project,
   ThinkingLevelOption,
@@ -67,6 +69,105 @@ function loadInitialProjects(): Project[] {
     // Ignore storage errors
   }
   return [];
+}
+
+function stripHeavyAttachments(list: Project[]): Project[] {
+  return list.map((p) => ({
+    ...p,
+    chatHistory: p.chatHistory.map((m) => {
+      const hasAtt = Boolean(m.attachments && m.attachments.length > 0);
+      const hasDataMedia = Boolean(
+        m.generatedMedia?.some((gm) => gm.url.startsWith('data:')),
+      );
+      if (!hasAtt && !hasDataMedia) return m;
+      return {
+        ...m,
+        attachments: hasAtt
+          ? m.attachments!.map((att) => ({
+              ...att,
+              data: '',
+              previewUrl: undefined,
+            }))
+          : m.attachments,
+        generatedMedia: hasDataMedia
+          ? m.generatedMedia!.filter((gm) => !gm.url.startsWith('data:'))
+          : m.generatedMedia,
+      };
+    }),
+  }));
+}
+
+function detectRequestedMediaMode(prompt: string): 'image' | 'video' | null {
+  const clean = prompt.trim();
+  if (!clean || clean.length > 350) return null;
+  if (/\b(in react|in css|in html|in python|in javascript|in typescript|code|component|function|api|script|tutorial|how do i|how to)\b/i.test(clean)) {
+    return null;
+  }
+  if (
+    /^(generate|create|make|render|produce|animate)\s+(me\s+)?(an?|the)?\s*(short\s+)?(cinematic\s+|realistic\s+|3d\s+|cartoon\s+|anime\s+)?(video|clip|animation|movie)\b/i.test(
+      clean,
+    ) ||
+    /^animate\s+(this|the)\s+(image|photo|picture)\b/i.test(clean)
+  ) {
+    return 'video';
+  }
+  if (
+    /^(generate|create|make|draw|paint|sketch|render|design)\s+(me\s+)?(an?|the)?\s*(new\s+)?(realistic\s+|cinematic\s+|3d\s+|cartoon\s+|anime\s+|high[- ]res\s+|4k\s+|2k\s+)?(image|picture|photo|illustration|artwork|logo|poster|portrait|wallpaper)\b/i.test(
+      clean,
+    )
+  ) {
+    return 'image';
+  }
+  return null;
+}
+
+function persistProjectsSafely(list: Project[]) {
+  try {
+    localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    try {
+      const slim = stripHeavyAttachments(list);
+      localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(slim));
+    } catch {
+      try {
+        const recentSlim = stripHeavyAttachments(list.slice(0, 12));
+        localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(recentSlim));
+      } catch {
+        // Ignore if storage is completely disabled
+      }
+    }
+  }
+}
+
+function isTransientNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    msg.includes('load failed') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('err_network')
+  );
+}
+
+async function diagnoseNetworkFailure(): Promise<string> {
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    if (res.status === 404) {
+      return 'API endpoint not found (404). Redeploy the latest code with the /api folder and set GEMINI_API_KEY in Vercel Environment Variables.';
+    }
+    if (!res.ok) {
+      return `Server returned HTTP ${res.status} on /api/health. Check your deployment logs and GEMINI_API_KEY setting.`;
+    }
+    const data = (await res.json()) as { configured?: boolean };
+    if (data && data.configured === false) {
+      return 'GEMINI_API_KEY is not set on the server. Add GEMINI_API_KEY in your environment settings and redeploy.';
+    }
+    return 'Connection dropped before the AI finished responding. Please check your connection and try again.';
+  } catch {
+    return 'Could not connect to the AI server. Check your internet connection or redeploy the latest app with the /api backend.';
+  }
 }
 
 function StudioMark() {
@@ -147,8 +248,9 @@ export default function App() {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
 
-  const [model, setModel] = useState<ModelId>('gemini-4-hydrogen');
+  const [model, setModel] = useState<ModelId>('gemini-3.5-flash-lite');
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevelOption>('LOW');
+  const [webSearchEnabled, setWebSearchEnabled] = useState(true);
 
   const [isStreaming, setIsStreaming] = useState(false);
   const [isRefreshingSuggestions, setIsRefreshingSuggestions] = useState(false);
@@ -198,10 +300,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Persist projects and active ID
+  // Persist projects and active ID safely (stripping heavy blobs if quota is tight)
   useEffect(() => {
+    persistProjectsSafely(projects);
     try {
-      localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(projects));
       if (activeProject) {
         localStorage.setItem(ACTIVE_PROJECT_KEY, activeProject.id);
       }
@@ -331,37 +433,43 @@ export default function App() {
           data: a.data,
         }));
 
-        const response = await fetch('/api/studio/build', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            prompt: promptText,
-            attachments: serializedAttachments,
-            projectName: targetProject.name,
-            projectGoal: targetProject.goal,
-            files: snapshotFiles,
-            chatHistory: snapshotHistory.map((m) => ({ role: m.role, text: m.text })),
-            tasks: snapshotTasks,
-            model,
-            thinkingLevel,
-            systemInstruction: targetProject.systemInstruction,
-          }),
-        });
+        const runBuildStream = async () => {
+          const response = await fetch('/api/studio/build', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              prompt: promptText,
+              attachments: serializedAttachments,
+              projectName: targetProject.name,
+              projectGoal: targetProject.goal,
+              files: snapshotFiles,
+              chatHistory: snapshotHistory.map((m) => ({ role: m.role, text: m.text })),
+              tasks: snapshotTasks,
+              model,
+              thinkingLevel,
+              systemInstruction: targetProject.systemInstruction,
+            }),
+          });
 
-        if (!response.ok || !response.body) {
-          throw new Error(`Build request failed (${response.status})`);
-        }
+          if (!response.ok || !response.body) {
+            if (response.status === 404) {
+              throw new Error(
+                'API route not found (404). Redeploy the latest code with the /api folder to Vercel and set GEMINI_API_KEY in Vercel Environment Variables.',
+              );
+            }
+            throw new Error(`Build request failed (${response.status})`);
+          }
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let sseBuffer = '';
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let sseBuffer = '';
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
 
-          sseBuffer += decoder.decode(value, { stream: true });
+            sseBuffer += decoder.decode(value, { stream: true });
           const parts = sseBuffer.split('\n\n');
           sseBuffer = parts.pop() || '';
 
@@ -384,6 +492,15 @@ export default function App() {
 
             if (payload.type === 'model-fallback' && payload.model === 'gemini-3.5-flash-lite') {
               setModel('gemini-3.5-flash-lite');
+            }
+
+            if (payload.type === 'retry-reset') {
+              rawBuffer = '';
+              appliedCount = 0;
+              latestFiles = snapshotFiles;
+              setActiveWritingPath(null);
+              setActiveWritingFile(null);
+              continue;
             }
 
             if (payload.type === 'chunk' && payload.text) {
@@ -450,6 +567,22 @@ export default function App() {
               );
             }
           }
+          }
+        };
+
+        try {
+          await runBuildStream();
+        } catch (firstErr) {
+          if (
+            rawBuffer.length === 0 &&
+            !(firstErr instanceof DOMException && firstErr.name === 'AbortError') &&
+            isTransientNetworkError(firstErr)
+          ) {
+            await new Promise((r) => setTimeout(r, 350));
+            await runBuildStream();
+          } else {
+            throw firstErr;
+          }
         }
 
         const finalParsed = parseBuilderStream(rawBuffer);
@@ -505,9 +638,11 @@ export default function App() {
         const isAbort = err instanceof DOMException && err.name === 'AbortError';
         const errorMessage = isAbort
           ? 'Generation stopped by user.'
-          : err instanceof Error
-            ? err.message
-            : 'Build stream interrupted.';
+          : isTransientNetworkError(err)
+            ? await diagnoseNetworkFailure()
+            : err instanceof Error
+              ? err.message
+              : 'Build stream interrupted.';
 
         setProjects((prev) =>
           prev.map((p) =>
@@ -546,9 +681,22 @@ export default function App() {
       promptText: string,
       overrideChat?: Project,
       attachments?: ChatAttachment[],
+      mediaOptions?: {
+        mode?: 'chat' | 'image' | 'video';
+        aspectRatio?: string;
+        imageQuality?: 'standard' | 'hd';
+        duration?: string;
+      },
     ) => {
       const targetChat = overrideChat || activeProject;
       if (!targetChat || isStreaming) return;
+
+      const requestedMediaMode =
+        mediaOptions?.mode === 'image' || mediaOptions?.mode === 'video'
+          ? mediaOptions.mode
+          : mediaOptions?.mode === 'chat'
+            ? null
+            : detectRequestedMediaMode(promptText);
 
       const userMsg: ChatMessage = {
         id: `msg_${Date.now()}_u`,
@@ -565,6 +713,12 @@ export default function App() {
         text: '',
         timestamp: Date.now(),
         isStreaming: true,
+        mediaStatus:
+          requestedMediaMode === 'video'
+            ? 'Creating video... (this takes ~30–60s)'
+            : requestedMediaMode === 'image'
+              ? 'Generating image...'
+              : undefined,
       };
 
       const chatId = targetChat.id;
@@ -586,6 +740,186 @@ export default function App() {
       const controller = new AbortController();
       abortRef.current = controller;
 
+      if (requestedMediaMode === 'image' || requestedMediaMode === 'video') {
+        try {
+          const serializedAttachments = attachments?.map((a) => ({
+            name: a.name,
+            mimeType: a.mimeType,
+            isImage: a.isImage,
+            data: a.data,
+          }));
+
+          const startRes = await fetch('/api/studio/media', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              mode: requestedMediaMode,
+              prompt: promptText,
+              aspectRatio: mediaOptions?.aspectRatio,
+              imageQuality: mediaOptions?.imageQuality,
+              duration: mediaOptions?.duration,
+              attachments: serializedAttachments,
+            }),
+          });
+
+          const startData = (await startRes.json()) as {
+            status?: string;
+            interactionId?: string;
+            caption?: string;
+            error?: string;
+            media?: Array<{
+              kind: 'image' | 'video';
+              url: string;
+              mimeType: string;
+              aspectRatio?: string;
+            }>;
+          };
+
+          if (!startRes.ok) {
+            throw new Error(startData.error || `Media generation failed (${startRes.status})`);
+          }
+
+          let finalMediaList = startData.media || [];
+          const captionText = startData.caption || '';
+
+          if (
+            requestedMediaMode === 'video' &&
+            startData.status !== 'completed' &&
+            startData.interactionId
+          ) {
+            const startedAt = Date.now();
+            const pollUrl = `/api/studio/media?interactionId=${encodeURIComponent(startData.interactionId)}`;
+
+            while (!controller.signal.aborted) {
+              await new Promise<void>((resolve, reject) => {
+                const timer = window.setTimeout(resolve, 3000);
+                controller.signal.addEventListener(
+                  'abort',
+                  () => {
+                    window.clearTimeout(timer);
+                    reject(new DOMException('Aborted', 'AbortError'));
+                  },
+                  { once: true },
+                );
+              });
+
+              const elapsed = Math.round((Date.now() - startedAt) / 1000);
+              setProjects((prev) =>
+                prev.map((p) =>
+                  p.id === chatId
+                    ? {
+                        ...p,
+                        chatHistory: p.chatHistory.map((m) =>
+                          m.id === assistantMsgId
+                            ? { ...m, mediaStatus: `Rendering video... ${elapsed}s` }
+                            : m,
+                        ),
+                      }
+                    : p,
+                ),
+              );
+
+              const pollRes = await fetch(pollUrl, {
+                cache: 'no-store',
+                signal: controller.signal,
+              });
+              const pollData = (await pollRes.json()) as {
+                status?: string;
+                error?: string;
+                media?: Array<{
+                  kind: 'image' | 'video';
+                  url: string;
+                  mimeType: string;
+                  aspectRatio?: string;
+                }>;
+              };
+
+              if (!pollRes.ok || pollData.status === 'failed') {
+                throw new Error(pollData.error || 'Video generation failed.');
+              }
+
+              if (pollData.status === 'completed' && pollData.media?.length) {
+                finalMediaList = pollData.media;
+                break;
+              }
+
+              if (elapsed > 240) {
+                throw new Error('Video generation timed out. Please try a shorter 5s clip.');
+              }
+            }
+          }
+
+          const mappedMedia: GeneratedMedia[] = finalMediaList.map((item, idx) => ({
+            id: `media_${Date.now()}_${idx}`,
+            kind: item.kind,
+            url: item.url,
+            mimeType: item.mimeType,
+            prompt: promptText,
+            aspectRatio: item.aspectRatio || mediaOptions?.aspectRatio,
+          }));
+
+          setProjects((prev) =>
+            prev.map((p) =>
+              p.id === chatId
+                ? {
+                    ...p,
+                    updatedAt: Date.now(),
+                    chatHistory: p.chatHistory.map((m) =>
+                      m.id === assistantMsgId
+                        ? {
+                            ...m,
+                            text:
+                              captionText ||
+                              (requestedMediaMode === 'video'
+                                ? 'Created your video.'
+                                : 'Generated your image.'),
+                            generatedMedia: mappedMedia,
+                            mediaStatus: undefined,
+                            isStreaming: false,
+                          }
+                        : m,
+                    ),
+                  }
+                : p,
+            ),
+          );
+        } catch (err) {
+          const isAbort = err instanceof DOMException && err.name === 'AbortError';
+          const errorMessage = isAbort
+            ? 'Cancelled.'
+            : isTransientNetworkError(err)
+              ? await diagnoseNetworkFailure()
+              : err instanceof Error
+                ? err.message
+                : 'Media generation failed.';
+          setProjects((prev) =>
+            prev.map((p) =>
+              p.id === chatId
+                ? {
+                    ...p,
+                    chatHistory: p.chatHistory.map((m) =>
+                      m.id === assistantMsgId
+                        ? {
+                            ...m,
+                            isStreaming: false,
+                            mediaStatus: undefined,
+                            error: isAbort ? undefined : errorMessage,
+                            text: isAbort ? 'Generation cancelled.' : m.text,
+                          }
+                        : m,
+                    ),
+                  }
+                : p,
+            ),
+          );
+        } finally {
+          setIsStreaming(false);
+          abortRef.current = null;
+        }
+        return;
+      }
+
       let buffer = '';
 
       try {
@@ -596,33 +930,49 @@ export default function App() {
           data: a.data,
         }));
 
-        const response = await fetch('/api/studio/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            prompt: promptText,
-            attachments: serializedAttachments,
-            chatHistory: snapshotHistory.map((m) => ({ role: m.role, text: m.text })),
-            model,
-            thinkingLevel,
-            systemInstruction: targetChat.systemInstruction,
-          }),
-        });
+        const runChatStream = async () => {
+          const response = await fetch('/api/studio/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              prompt: promptText,
+              attachments: serializedAttachments,
+              chatHistory: snapshotHistory.map((m) => ({ role: m.role, text: m.text })),
+              model,
+              thinkingLevel,
+              systemInstruction: targetChat.systemInstruction,
+              webSearch: webSearchEnabled,
+            }),
+          });
 
-        if (!response.ok || !response.body) {
-          throw new Error(`Chat request failed (${response.status})`);
-        }
+          if (!response.ok || !response.body) {
+            if (response.status === 404) {
+              throw new Error(
+                'API route not found (404). Redeploy the latest code with the /api folder to Vercel and set GEMINI_API_KEY in Vercel Environment Variables.',
+              );
+            }
+            let detail = `Chat request failed (${response.status})`;
+            try {
+              const errJson = (await response.json()) as { error?: string; message?: string };
+              if (errJson.error || errJson.message) {
+                detail = errJson.error || errJson.message || detail;
+              }
+            } catch {
+              // Keep default HTTP message
+            }
+            throw new Error(detail);
+          }
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let sseBuffer = '';
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let sseBuffer = '';
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
 
-          sseBuffer += decoder.decode(value, { stream: true });
+            sseBuffer += decoder.decode(value, { stream: true });
           const parts = sseBuffer.split('\n\n');
           sseBuffer = parts.pop() || '';
 
@@ -637,6 +987,9 @@ export default function App() {
               text?: string;
               message?: string;
               model?: string;
+              status?: string;
+              sources?: GroundingSource[];
+              queries?: string[];
             };
 
             if (payload.type === 'error') {
@@ -645,6 +998,49 @@ export default function App() {
 
             if (payload.type === 'model-fallback' && payload.model === 'gemini-3.5-flash-lite') {
               setModel('gemini-3.5-flash-lite');
+            }
+
+            if (payload.type === 'retry-reset') {
+              buffer = '';
+              continue;
+            }
+
+            if (payload.type === 'search-status' && payload.status) {
+              setProjects((prev) =>
+                prev.map((p) =>
+                  p.id === chatId
+                    ? {
+                        ...p,
+                        chatHistory: p.chatHistory.map((m) =>
+                          m.id === assistantMsgId
+                            ? { ...m, searchStatus: payload.status }
+                            : m,
+                        ),
+                      }
+                    : p,
+                ),
+              );
+            }
+
+            if (payload.type === 'sources' && Array.isArray(payload.sources)) {
+              setProjects((prev) =>
+                prev.map((p) =>
+                  p.id === chatId
+                    ? {
+                        ...p,
+                        chatHistory: p.chatHistory.map((m) =>
+                          m.id === assistantMsgId
+                            ? {
+                                ...m,
+                                sources: payload.sources,
+                                searchQueries: payload.queries,
+                              }
+                            : m,
+                        ),
+                      }
+                    : p,
+                ),
+              );
             }
 
             if (payload.type === 'chunk' && payload.text) {
@@ -656,13 +1052,31 @@ export default function App() {
                         ...p,
                         updatedAt: Date.now(),
                         chatHistory: p.chatHistory.map((m) =>
-                          m.id === assistantMsgId ? { ...m, text: buffer } : m,
+                          m.id === assistantMsgId
+                            ? { ...m, text: buffer, searchStatus: undefined }
+                            : m,
                         ),
                       }
                     : p,
                 ),
               );
             }
+          }
+          }
+        };
+
+        try {
+          await runChatStream();
+        } catch (firstErr) {
+          if (
+            buffer.length === 0 &&
+            !(firstErr instanceof DOMException && firstErr.name === 'AbortError') &&
+            isTransientNetworkError(firstErr)
+          ) {
+            await new Promise((r) => setTimeout(r, 350));
+            await runChatStream();
+          } else {
+            throw firstErr;
           }
         }
 
@@ -674,7 +1088,12 @@ export default function App() {
                   updatedAt: Date.now(),
                   chatHistory: p.chatHistory.map((m) =>
                     m.id === assistantMsgId
-                      ? { ...m, text: buffer || 'Done.', isStreaming: false }
+                      ? {
+                          ...m,
+                          text: buffer || 'Done.',
+                          searchStatus: undefined,
+                          isStreaming: false,
+                        }
                       : m,
                   ),
                 }
@@ -685,9 +1104,11 @@ export default function App() {
         const isAbort = err instanceof DOMException && err.name === 'AbortError';
         const errorMessage = isAbort
           ? 'Stopped.'
-          : err instanceof Error
-            ? err.message
-            : 'Chat stream interrupted.';
+          : isTransientNetworkError(err)
+            ? await diagnoseNetworkFailure()
+            : err instanceof Error
+              ? err.message
+              : 'Chat stream interrupted.';
 
         setProjects((prev) =>
           prev.map((p) =>
@@ -713,7 +1134,7 @@ export default function App() {
         abortRef.current = null;
       }
     },
-    [activeProject, isStreaming, model, thinkingLevel],
+    [activeProject, isStreaming, model, thinkingLevel, webSearchEnabled],
   );
 
   const handleRefreshSuggestions = useCallback(
@@ -912,6 +1333,32 @@ export default function App() {
       lastUserMsg.attachments,
     );
   }, [activeProject, isStreaming, handleSendChatMessage]);
+
+  const handleRetryLastProject = useCallback(() => {
+    if (!activeProject || activeProject.kind === 'chat' || isStreaming) return;
+    let lastUserIndex = -1;
+    for (let i = activeProject.chatHistory.length - 1; i >= 0; i--) {
+      if (activeProject.chatHistory[i].role === 'user') {
+        lastUserIndex = i;
+        break;
+      }
+    }
+    if (lastUserIndex === -1) return;
+    const lastUserMsg = activeProject.chatHistory[lastUserIndex];
+    const trimmedHistory = activeProject.chatHistory.slice(0, lastUserIndex);
+    const trimmedProject: Project = {
+      ...activeProject,
+      chatHistory: trimmedHistory,
+    };
+    setProjects((prev) =>
+      prev.map((p) => (p.id === activeProject.id ? trimmedProject : p)),
+    );
+    handleSendPrompt(
+      lastUserMsg.text,
+      trimmedProject,
+      lastUserMsg.attachments,
+    );
+  }, [activeProject, isStreaming, handleSendPrompt]);
 
   const handleClearChat = useCallback(() => {
     if (!activeProject || activeProject.kind !== 'chat' || isStreaming) return;
@@ -1359,8 +1806,8 @@ export default function App() {
                       updatedAt: Date.now(),
                     }))
                   }
-                  onSendMessage={(text, attachments) =>
-                    handleSendChatMessage(text, undefined, attachments)
+                  onSendMessage={(text, attachments, mediaOptions) =>
+                    handleSendChatMessage(text, undefined, attachments, mediaOptions)
                   }
                   onRegenerateLast={handleRegenerateLastChat}
                   onClearChat={handleClearChat}
@@ -1372,6 +1819,8 @@ export default function App() {
                     handleRefreshSuggestions(msgId, 'chat')
                   }
                   isRefreshingSuggestions={isRefreshingSuggestions}
+                  webSearchEnabled={webSearchEnabled}
+                  onToggleWebSearch={() => setWebSearchEnabled((v) => !v)}
                 />
               </motion.div>
             ) : (
@@ -1460,6 +1909,7 @@ export default function App() {
                       handleRefreshSuggestions(msgId, 'project')
                     }
                     isRefreshingSuggestions={isRefreshingSuggestions}
+                    onRetryLast={handleRetryLastProject}
                   />
                 </div>
 
