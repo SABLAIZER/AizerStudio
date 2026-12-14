@@ -12,6 +12,7 @@ import {
   FileCode2,
   Lightbulb,
   Loader2,
+  Paperclip,
   Pencil,
   Plus,
   RefreshCw,
@@ -21,15 +22,18 @@ import {
   Square,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
 import type {
   AuditReport,
+  ChatAttachment,
   ChatMessage,
   ModelId,
   ProjectTask,
   ThinkingLevelOption,
   VirtualFile,
 } from '../types/studio';
+import { formatFileSize, readFilesAsAttachments } from '../utils/attachments';
 import FormattedMessage from './FormattedMessage';
 
 interface BuilderSidebarProps {
@@ -42,7 +46,7 @@ interface BuilderSidebarProps {
   onToggleTask: (id: string) => void;
   onAddTask: (title: string) => void;
   onDeleteTask: (id: string) => void;
-  onSendPrompt: (prompt: string) => void;
+  onSendPrompt: (prompt: string, attachments?: ChatAttachment[]) => void;
   onStopStream: () => void;
   isStreaming: boolean;
   activeWritingPath: string | null;
@@ -138,7 +142,7 @@ function AssistantTurnBlock({
   liveTasks: ProjectTask[];
   onOpenFileInCode: (path: string) => void;
   onRestoreCheckpoint: (files: VirtualFile[]) => void;
-  onSendPrompt: (prompt: string) => void;
+  onSendPrompt: (prompt: string, attachments?: ChatAttachment[]) => void;
   onPrefillInput: (text: string) => void;
   onRunAudit: () => Promise<void>;
   onRefreshSuggestions: (msgId: string) => Promise<void>;
@@ -486,11 +490,15 @@ export default function BuilderSidebar({
   isRefreshingSuggestions,
 }: BuilderSidebarProps) {
   const [promptInput, setPromptInput] = useState('');
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
   const [showSlashPicker, setShowSlashPicker] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const feedEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -518,17 +526,54 @@ export default function BuilderSidebar({
 
   const completedCount = tasks.filter((t) => t.status === 'done').length;
 
+  const handleFilesAdded = async (fileList: FileList | File[]) => {
+    setAttachError(null);
+    const remainingSlots = Math.max(0, 6 - attachments.length);
+    if (remainingSlots === 0) {
+      setAttachError('Maximum of 6 attachments per message.');
+      return;
+    }
+    const { attachments: nextItems, errors } = await readFilesAsAttachments(
+      Array.from(fileList).slice(0, remainingSlots),
+    );
+    if (nextItems.length > 0) {
+      setAttachments((prev) => [...prev, ...nextItems].slice(0, 6));
+    }
+    if (errors.length > 0) {
+      setAttachError(errors[0]);
+    }
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.files;
+    if (items && items.length > 0) {
+      e.preventDefault();
+      await handleFilesAdded(items);
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      await handleFilesAdded(e.dataTransfer.files);
+    }
+  };
+
   const handleSubmitPrompt = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const trimmed = promptInput.trim();
-    if (!trimmed || isStreaming) return;
+    if ((!trimmed && attachments.length === 0) || isStreaming) return;
     const exactSlash = SLASH_COMMANDS.find(
       (c) => c.cmd === trimmed.toLowerCase(),
     );
     const payload = exactSlash ? exactSlash.prompt : trimmed;
+    const filesToSend = attachments.length > 0 ? [...attachments] : undefined;
     setPromptInput('');
+    setAttachments([]);
+    setAttachError(null);
     setShowSlashPicker(false);
-    onSendPrompt(payload);
+    onSendPrompt(payload, filesToSend);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -646,8 +691,32 @@ export default function BuilderSidebar({
                   <div key={msg.id}>
                     {msg.role === 'user' ? (
                       <div className="flex justify-end">
-                        <div className="max-w-[90%] rounded-2xl bg-slate-200/80 dark:bg-[#26282D] text-slate-900 dark:text-[#ECEEF1] px-4 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap">
-                          {msg.text}
+                        <div className="max-w-[90%] rounded-2xl bg-slate-200/80 dark:bg-[#26282D] text-slate-900 dark:text-[#ECEEF1] px-4 py-2.5 text-[13.5px] leading-relaxed space-y-2">
+                          {msg.attachments && msg.attachments.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.attachments.map((att) =>
+                                att.isImage && att.previewUrl ? (
+                                  <img
+                                    key={att.id}
+                                    src={att.previewUrl}
+                                    alt={att.name}
+                                    className="w-16 h-16 rounded-lg object-cover border border-slate-300/70 dark:border-[#3A3D44]"
+                                  />
+                                ) : (
+                                  <div
+                                    key={att.id}
+                                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/80 dark:bg-[#1A1B1E] border border-slate-300/70 dark:border-[#3A3D44] text-[11px]"
+                                  >
+                                    <FileCode2 className="w-3 h-3 text-[#1A73E8] dark:text-[#A8C7FA] shrink-0" />
+                                    <span className="truncate max-w-[120px]">{att.name}</span>
+                                  </div>
+                                ),
+                              )}
+                            </div>
+                          )}
+                          {msg.text && (
+                            <div className="whitespace-pre-wrap">{msg.text}</div>
+                          )}
                         </div>
                       </div>
                     ) : (
@@ -785,20 +854,110 @@ export default function BuilderSidebar({
             </AnimatePresence>
 
             {/* AI Studio-Style Elevated Prompt Composer */}
-            <form onSubmit={handleSubmitPrompt} className="p-3 pt-1 shrink-0">
-              <div className="rounded-2xl bg-white dark:bg-[#1A1B1E] border border-slate-200 dark:border-[#2E3035] focus-within:border-[#1A73E8] dark:focus-within:border-[#A8C7FA] transition-colors p-3 shadow-xs">
+            <form onSubmit={handleSubmitPrompt} className="p-3 pt-1 shrink-0 space-y-1.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,.ts,.tsx,.js,.jsx,.json,.md,.txt,.css,.html,.py,.sql,.svg,.csv,.yaml,.yml,.xml"
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files) {
+                    handleFilesAdded(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              {attachError && (
+                <div className="px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-[11px] text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+                  <span>{attachError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachError(null)}
+                    className="cursor-pointer"
+                    aria-label="Dismiss attachment error"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={handleDrop}
+                className={`rounded-2xl bg-white dark:bg-[#1A1B1E] border transition-colors p-3 shadow-xs ${
+                  isDragging
+                    ? 'border-[#1A73E8] dark:border-[#A8C7FA] ring-2 ring-[#1A73E8]/20'
+                    : 'border-slate-200 dark:border-[#2E3035] focus-within:border-[#1A73E8] dark:focus-within:border-[#A8C7FA]'
+                }`}
+              >
+                {attachments.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pb-2 mb-2 border-b border-slate-100 dark:border-[#26282C]">
+                    {attachments.map((att) => (
+                      <div
+                        key={att.id}
+                        className="flex items-center gap-1.5 pl-1.5 pr-1 py-1 rounded-lg border border-slate-200 dark:border-[#2E3035] bg-slate-50 dark:bg-[#111214]"
+                      >
+                        {att.isImage && att.previewUrl ? (
+                          <img
+                            src={att.previewUrl}
+                            alt={att.name}
+                            className="w-6 h-6 rounded object-cover shrink-0"
+                          />
+                        ) : (
+                          <FileCode2 className="w-3.5 h-3.5 text-[#1A73E8] dark:text-[#A8C7FA] shrink-0" />
+                        )}
+                        <div className="min-w-0 max-w-[110px]">
+                          <div className="text-[11px] font-medium text-slate-800 dark:text-[#ECEEF1] truncate">
+                            {att.name}
+                          </div>
+                          <div className="text-[10px] text-slate-400 dark:text-[#7E8288]">
+                            {formatFileSize(att.size)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAttachments((prev) =>
+                              prev.filter((item) => item.id !== att.id),
+                            )
+                          }
+                          className="p-0.5 text-slate-400 hover:text-slate-800 dark:hover:text-[#ECEEF1] cursor-pointer"
+                          aria-label={`Remove ${att.name}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <textarea
                   ref={textareaRef}
                   rows={3}
                   value={promptInput}
                   onChange={(e) => setPromptInput(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder="Ask to build, edit, or type / for quick actions..."
+                  onPaste={handlePaste}
+                  placeholder="Ask to build, drop screenshots/code, or type / for quick actions..."
                   className="w-full bg-transparent text-[13.5px] text-slate-900 dark:text-[#ECEEF1] placeholder:text-slate-400 dark:placeholder:text-[#7E8288] focus:outline-none resize-none leading-relaxed"
                 />
 
                 <div className="flex items-center justify-between gap-2 pt-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={isStreaming}
+                      title="Attach screenshots or code files"
+                      className="p-1.5 rounded-lg text-slate-500 dark:text-[#9AA0A6] hover:bg-slate-100 dark:hover:bg-[#26282D] hover:text-slate-900 dark:hover:text-[#ECEEF1] transition-colors cursor-pointer disabled:opacity-40"
+                    >
+                      <Paperclip className="w-3.5 h-3.5" />
+                    </button>
+
                     <select
                       value={model}
                       onChange={(e) => onChangeModel(e.target.value as ModelId)}
@@ -863,7 +1022,7 @@ export default function BuilderSidebar({
                   ) : (
                     <button
                       type="submit"
-                      disabled={!promptInput.trim()}
+                      disabled={!promptInput.trim() && attachments.length === 0}
                       title="Send prompt"
                       className="w-8 h-8 rounded-full bg-[#1A73E8] dark:bg-[#A8C7FA] text-white dark:text-[#062E6F] flex items-center justify-center hover:opacity-90 disabled:opacity-30 disabled:cursor-not-allowed transition-opacity cursor-pointer shrink-0"
                     >

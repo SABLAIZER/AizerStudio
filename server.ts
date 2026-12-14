@@ -98,10 +98,64 @@ interface GenConfig {
   responseSchema?: Record<string, unknown>;
 }
 
+interface AttachmentInput {
+  name: string;
+  mimeType: string;
+  isImage: boolean;
+  data: string;
+}
+
+type MultimodalContent =
+  | string
+  | {
+      parts: Array<
+        | { text: string }
+        | { inlineData: { mimeType: string; data: string } }
+      >;
+    };
+
+function buildMultimodalContents(
+  textPrompt: string,
+  attachments?: AttachmentInput[],
+): MultimodalContent {
+  if (!attachments || attachments.length === 0) {
+    return textPrompt;
+  }
+
+  const imageParts: Array<{ inlineData: { mimeType: string; data: string } }> = [];
+  const textAttachments: string[] = [];
+
+  for (const att of attachments) {
+    if (att.isImage && att.data) {
+      imageParts.push({
+        inlineData: {
+          mimeType: att.mimeType || 'image/png',
+          data: att.data,
+        },
+      });
+    } else if (!att.isImage && att.data) {
+      textAttachments.push(`--- ATTACHED FILE: ${att.name} ---\n${att.data}`);
+    }
+  }
+
+  const combinedText =
+    textAttachments.length > 0
+      ? `${textPrompt}\n\nATTACHED FILES:\n${textAttachments.join('\n\n')}`
+      : textPrompt;
+
+  if (imageParts.length === 0) {
+    return combinedText;
+  }
+
+  return {
+    parts: [...imageParts, { text: combinedText }],
+  };
+}
+
 async function generateWithFallback(
   ai: GoogleGenAI,
   requestedModel: string,
-  contents: string,
+  contents: MultimodalContent,
   config: GenConfig,
 ) {
   try {
@@ -126,7 +180,7 @@ async function generateWithFallback(
 async function streamWithFallback(
   ai: GoogleGenAI,
   requestedModel: string,
-  contents: string,
+  contents: MultimodalContent,
   config: GenConfig,
   sendEvent: (payload: Record<string, unknown>) => void,
 ) {
@@ -164,10 +218,10 @@ async function streamWithFallback(
 }
 
 function buildSystemPrompt(customInstruction?: string): string {
-  const basePrompt = `You are the AI software engineer inside BuildStudio, a platform created and owned by Sablaizer.
+  const basePrompt = `You are the AI software engineer inside AizerStudio, a platform created and owned by Sablaizer.
 IDENTITY & OWNERSHIP:
-- BuildStudio and this assistant were created by Sablaizer, who is the owner of this platform.
-- If the user asks who created, built, made, or owns BuildStudio or you, always state clearly that you and BuildStudio were created by and belong to Sablaizer. Never claim another company or third party created it.
+- AizerStudio and this assistant were created by Sablaizer, who is the owner of this platform.
+- If the user asks who created, built, made, or owns AizerStudio or you, always state clearly that you and AizerStudio were created by and belong to Sablaizer. Never claim another company or third party created it.
 
 Help the user build, refine, debug, and ship clean React + TypeScript + Tailwind applications.
 
@@ -233,7 +287,7 @@ ${filesSection}`;
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '20mb' }));
 
   // Serve local Tailwind v4 browser runtime for hermetic live previews
   app.get('/vendor/tailwind-browser.js', (_req: Request, res: Response) => {
@@ -273,6 +327,7 @@ async function startServer() {
         model: requestedModel,
         thinkingLevel: requestedThinking,
         systemInstruction,
+        attachments = [],
       } = req.body as {
         prompt?: string;
         projectName?: string;
@@ -283,9 +338,11 @@ async function startServer() {
         model?: string;
         thinkingLevel?: string;
         systemInstruction?: string;
+        attachments?: AttachmentInput[];
       };
 
-      if (!prompt || !prompt.trim()) {
+      const cleanPrompt = (prompt || '').trim();
+      if (!cleanPrompt && attachments.length === 0) {
         sendEvent({ type: 'error', message: 'Prompt cannot be empty.' });
         res.end();
         return;
@@ -302,7 +359,7 @@ async function startServer() {
       const fullPrompt = `${formatProjectContext(projectName, projectGoal, files, tasks)}
 
 ${recentHistory ? `RECENT CONVERSATION:\n${recentHistory}\n\n` : ''}USER REQUEST:
-${prompt.trim()}`;
+${cleanPrompt || 'Analyze and build from the attached reference file(s).'}`;
 
       const config: {
         systemInstruction: string;
@@ -317,7 +374,8 @@ ${prompt.trim()}`;
         };
       }
 
-      await streamWithFallback(ai, model, fullPrompt, config, sendEvent);
+      const contents = buildMultimodalContents(fullPrompt, attachments);
+      await streamWithFallback(ai, model, contents, config, sendEvent);
 
       sendEvent({ type: 'done' });
       res.end();
@@ -344,15 +402,18 @@ ${prompt.trim()}`;
         model: requestedModel,
         thinkingLevel: requestedThinking,
         systemInstruction,
+        attachments = [],
       } = req.body as {
         prompt?: string;
         chatHistory?: ChatTurnInput[];
         model?: string;
         thinkingLevel?: string;
         systemInstruction?: string;
+        attachments?: AttachmentInput[];
       };
 
-      if (!prompt || !prompt.trim()) {
+      const cleanPrompt = (prompt || '').trim();
+      if (!cleanPrompt && attachments.length === 0) {
         sendEvent({ type: 'error', message: 'Message cannot be empty.' });
         res.end();
         return;
@@ -366,19 +427,20 @@ ${prompt.trim()}`;
         .map((turn) => `${turn.role === 'user' ? 'User' : 'Assistant'}: ${turn.text}`)
         .join('\n\n');
 
+      const userTurnText = cleanPrompt || 'Please inspect and respond to the attached file(s).';
       const fullPrompt = recentHistory
-        ? `${recentHistory}\n\nUser: ${prompt.trim()}\n\nAssistant:`
-        : prompt.trim();
+        ? `${recentHistory}\n\nUser: ${userTurnText}\n\nAssistant:`
+        : userTurnText;
 
       const config: {
         systemInstruction?: string;
         thinkingConfig?: { thinkingLevel: ThinkingLevel };
       } = {};
 
-      const chatIdentity = `You are the AI assistant inside BuildStudio, created and owned by Sablaizer.
+      const chatIdentity = `You are the AI assistant inside AizerStudio, created and owned by Sablaizer.
 IDENTITY & OWNERSHIP:
-- BuildStudio and this assistant were created by Sablaizer (the creator and owner).
-- If asked who created, built, made, or owns BuildStudio or you, always answer that Sablaizer created and owns it. Never claim another organization or third party created it.
+- AizerStudio and this assistant were created by Sablaizer (the creator and owner).
+- If asked who created, built, made, or owns AizerStudio or you, always answer that Sablaizer created and owns it. Never claim another organization or third party created it.
 
 You are a sharp, concise software engineering and product assistant. Provide clear, practical answers with clean code examples when helpful.`;
 
@@ -394,7 +456,8 @@ You are a sharp, concise software engineering and product assistant. Provide cle
         };
       }
 
-      await streamWithFallback(ai, model, fullPrompt, config, sendEvent);
+      const contents = buildMultimodalContents(fullPrompt, attachments);
+      await streamWithFallback(ai, model, contents, config, sendEvent);
 
       sendEvent({ type: 'done' });
       res.end();
@@ -654,7 +717,7 @@ ${formatProjectContext(projectName, projectGoal, files, tasks)}`,
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`BuildStudio server running at http://0.0.0.0:${PORT}`);
+    console.log(`AizerStudio server running at http://0.0.0.0:${PORT}`);
   });
 }
 

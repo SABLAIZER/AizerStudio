@@ -15,11 +15,24 @@ export interface FileChangeLog {
   lineCount?: number;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  isImage: boolean;
+  /** Base64 data (without data: prefix) for images, or UTF-8 text content for text/code files */
+  data: string;
+  /** Preview object/data URL for rendering image thumbnails in UI */
+  previewUrl?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   timestamp: number;
+  attachments?: ChatAttachment[];
   fileChanges?: FileChangeLog[];
   tasksSnapshot?: ProjectTask[];
   checkpointFiles?: VirtualFile[];

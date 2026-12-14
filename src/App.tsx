@@ -22,6 +22,7 @@ import ProjectLibraryModal from './components/ProjectLibraryModal';
 import StudioHome from './components/StudioHome';
 import type {
   AuditReport,
+  ChatAttachment,
   ChatMessage,
   ConsoleEntry,
   ModelId,
@@ -258,7 +259,11 @@ export default function App() {
   );
 
   const handleSendPrompt = useCallback(
-    async (promptText: string, overrideProject?: Project) => {
+    async (
+      promptText: string,
+      overrideProject?: Project,
+      attachments?: ChatAttachment[],
+    ) => {
       const targetProject = overrideProject || activeProject;
       if (!targetProject || isStreaming) return;
 
@@ -267,6 +272,7 @@ export default function App() {
         role: 'user',
         text: promptText,
         timestamp: Date.now(),
+        attachments: attachments && attachments.length > 0 ? attachments : undefined,
       };
 
       const assistantMsgId = `msg_${Date.now()}_a`;
@@ -302,7 +308,12 @@ export default function App() {
       );
 
       setIsStreaming(true);
-      setActivePrompt(promptText);
+      setActivePrompt(
+        promptText ||
+          (attachments && attachments.length > 0
+            ? `Building from ${attachments.map((a) => a.name).join(', ')}`
+            : ''),
+      );
       setActiveWritingPath(null);
       setActiveWritingFile(null);
       const controller = new AbortController();
@@ -313,12 +324,20 @@ export default function App() {
       let latestFiles = snapshotFiles;
 
       try {
+        const serializedAttachments = attachments?.map((a) => ({
+          name: a.name,
+          mimeType: a.mimeType,
+          isImage: a.isImage,
+          data: a.data,
+        }));
+
         const response = await fetch('/api/studio/build', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
             prompt: promptText,
+            attachments: serializedAttachments,
             projectName: targetProject.name,
             projectGoal: targetProject.goal,
             files: snapshotFiles,
@@ -523,7 +542,11 @@ export default function App() {
   );
 
   const handleSendChatMessage = useCallback(
-    async (promptText: string, overrideChat?: Project) => {
+    async (
+      promptText: string,
+      overrideChat?: Project,
+      attachments?: ChatAttachment[],
+    ) => {
       const targetChat = overrideChat || activeProject;
       if (!targetChat || isStreaming) return;
 
@@ -532,6 +555,7 @@ export default function App() {
         role: 'user',
         text: promptText,
         timestamp: Date.now(),
+        attachments: attachments && attachments.length > 0 ? attachments : undefined,
       };
 
       const assistantMsgId = `msg_${Date.now()}_a`;
@@ -565,12 +589,20 @@ export default function App() {
       let buffer = '';
 
       try {
+        const serializedAttachments = attachments?.map((a) => ({
+          name: a.name,
+          mimeType: a.mimeType,
+          isImage: a.isImage,
+          data: a.data,
+        }));
+
         const response = await fetch('/api/studio/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
             prompt: promptText,
+            attachments: serializedAttachments,
             chatHistory: snapshotHistory.map((m) => ({ role: m.role, text: m.text })),
             model,
             thinkingLevel,
@@ -791,12 +823,17 @@ export default function App() {
     }
   };
 
-  const handleCreatePlannedProject = async (idea: string) => {
+  const handleCreatePlannedProject = async (
+    idea: string,
+    attachments?: ChatAttachment[],
+  ) => {
     const cleanIdea = idea.trim();
-    if (!cleanIdea || isStreaming) return;
+    const hasAttachments = Boolean(attachments && attachments.length > 0);
+    if ((!cleanIdea && !hasAttachments) || isStreaming) return;
     setPlanError(null);
 
-    const words = cleanIdea.split(/\s+/).slice(0, 5).join(' ');
+    const rawTitle = cleanIdea || attachments?.[0]?.name || 'New Project';
+    const words = rawTitle.split(/\s+/).slice(0, 5).join(' ');
     const quickTitle =
       words.length > 36 ? `${words.slice(0, 36).trim()}...` : words || 'New Project';
 
@@ -804,7 +841,7 @@ export default function App() {
       id: `proj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       kind: 'project',
       name: quickTitle,
-      goal: cleanIdea,
+      goal: cleanIdea || `Build an application based on ${attachments?.map((a) => a.name).join(', ')}`,
       updatedAt: Date.now(),
       files: EMPTY_STARTER_FILES.map((f) => ({ ...f })),
       tasks: [],
@@ -819,12 +856,19 @@ export default function App() {
     setActiveSidebarMode('build');
     setScreenMode('workspace');
 
-    await handleSendPrompt(cleanIdea, newProject);
+    await handleSendPrompt(cleanIdea, newProject, attachments);
   };
 
-  const handleStartNewChat = async (prompt: string) => {
+  const handleStartNewChat = async (
+    prompt: string,
+    attachments?: ChatAttachment[],
+  ) => {
+    const cleanPrompt = prompt.trim();
+    const hasAttachments = Boolean(attachments && attachments.length > 0);
+    if ((!cleanPrompt && !hasAttachments) || isStreaming) return;
+    const baseTitle = cleanPrompt || attachments?.[0]?.name || 'New Chat';
     const shortTitle =
-      prompt.length > 42 ? `${prompt.slice(0, 42).trim()}...` : prompt;
+      baseTitle.length > 42 ? `${baseTitle.slice(0, 42).trim()}...` : baseTitle;
     const chatSession: Project = {
       id: `chat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       kind: 'chat',
@@ -840,8 +884,43 @@ export default function App() {
     setProjects((prev) => [chatSession, ...prev]);
     setActiveProjectId(chatSession.id);
     setScreenMode('workspace');
-    await handleSendChatMessage(prompt, chatSession);
+    await handleSendChatMessage(cleanPrompt, chatSession, attachments);
   };
+
+  const handleRegenerateLastChat = useCallback(() => {
+    if (!activeProject || activeProject.kind !== 'chat' || isStreaming) return;
+    let lastUserIndex = -1;
+    for (let i = activeProject.chatHistory.length - 1; i >= 0; i--) {
+      if (activeProject.chatHistory[i].role === 'user') {
+        lastUserIndex = i;
+        break;
+      }
+    }
+    if (lastUserIndex === -1) return;
+    const lastUserMsg = activeProject.chatHistory[lastUserIndex];
+    const trimmedHistory = activeProject.chatHistory.slice(0, lastUserIndex);
+    const trimmedChat: Project = {
+      ...activeProject,
+      chatHistory: trimmedHistory,
+    };
+    setProjects((prev) =>
+      prev.map((p) => (p.id === activeProject.id ? trimmedChat : p)),
+    );
+    handleSendChatMessage(
+      lastUserMsg.text,
+      trimmedChat,
+      lastUserMsg.attachments,
+    );
+  }, [activeProject, isStreaming, handleSendChatMessage]);
+
+  const handleClearChat = useCallback(() => {
+    if (!activeProject || activeProject.kind !== 'chat' || isStreaming) return;
+    updateActiveProject((p) => ({
+      ...p,
+      updatedAt: Date.now(),
+      chatHistory: [],
+    }));
+  }, [activeProject, isStreaming, updateActiveProject]);
 
   const handleConvertChatToProject = async () => {
     if (!activeProject || activeProject.kind !== 'chat') return;
@@ -938,7 +1017,7 @@ export default function App() {
             >
               <StudioMark />
               <span className="font-display font-semibold text-sm tracking-tight text-slate-900 dark:text-[#ECEEF1]">
-                BuildStudio
+                AizerStudio
               </span>
             </button>
 
@@ -1266,6 +1345,7 @@ export default function App() {
                 className="flex-1 min-w-0 min-h-0 flex"
               >
                 <ChatWorkspace
+                  chatTitle={activeProject.name}
                   messages={activeProject.chatHistory}
                   model={model}
                   onChangeModel={setModel}
@@ -1279,7 +1359,11 @@ export default function App() {
                       updatedAt: Date.now(),
                     }))
                   }
-                  onSendMessage={(text) => handleSendChatMessage(text)}
+                  onSendMessage={(text, attachments) =>
+                    handleSendChatMessage(text, undefined, attachments)
+                  }
+                  onRegenerateLast={handleRegenerateLastChat}
+                  onClearChat={handleClearChat}
                   onStopStream={handleStopStream}
                   isStreaming={isStreaming}
                   onConvertToProject={handleConvertChatToProject}
@@ -1342,7 +1426,9 @@ export default function App() {
                         tasks: p.tasks.filter((t) => t.id !== taskId),
                       }))
                     }
-                    onSendPrompt={(text) => handleSendPrompt(text)}
+                    onSendPrompt={(text, attachments) =>
+                      handleSendPrompt(text, undefined, attachments)
+                    }
                     onStopStream={handleStopStream}
                     isStreaming={isStreaming}
                     activeWritingPath={activeWritingPath}

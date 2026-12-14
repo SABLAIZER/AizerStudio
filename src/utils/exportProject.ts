@@ -7,7 +7,7 @@ export async function exportProjectAsZip(project: Project): Promise<void> {
     project.name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'buildstudio-project';
+      .replace(/^-|-$/g, '') || 'aizerstudio-project';
 
   const hasPackageJson = project.files.some((f) => f.path === 'package.json');
   const hasIndexHtml = project.files.some((f) => f.path === 'index.html');
@@ -99,7 +99,7 @@ export function exportProjectAsHtml(project: Project): void {
     project.name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'buildstudio-project';
+      .replace(/^-|-$/g, '') || 'aizerstudio-project';
 
   const serializedFiles = JSON.stringify(project.files).replace(/<\/script>/gi, '<\\/script>');
   const cssContent = project.files

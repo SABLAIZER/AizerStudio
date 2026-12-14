@@ -1,21 +1,26 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowRight,
   ArrowUp,
   Code2,
+  FileCode2,
   FolderOpen,
   Loader2,
   MessageSquare,
+  Paperclip,
   Pencil,
   RefreshCw,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
+  ChatAttachment,
   ModelId,
   Project,
   ThinkingLevelOption,
 } from '../types/studio';
+import { formatFileSize, readFilesAsAttachments } from '../utils/attachments';
 
 interface StudioHomeProps {
   projects: Project[];
@@ -23,8 +28,8 @@ interface StudioHomeProps {
   onChangeModel: (m: ModelId) => void;
   thinkingLevel: ThinkingLevelOption;
   onChangeThinkingLevel: (t: ThinkingLevelOption) => void;
-  onStartNewProject: (prompt: string) => Promise<void>;
-  onStartNewChat: (prompt: string) => Promise<void>;
+  onStartNewProject: (prompt: string, attachments?: ChatAttachment[]) => Promise<void>;
+  onStartNewChat: (prompt: string, attachments?: ChatAttachment[]) => Promise<void>;
   onOpenProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
   isStarting: boolean;
@@ -128,21 +133,62 @@ export default function StudioHome({
 }: StudioHomeProps) {
   const [launchMode, setLaunchMode] = useState<'project' | 'chat'>('project');
   const [promptInput, setPromptInput] = useState('');
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [activeCategory, setActiveCategory] = useState<string>('All');
   const [customProjectIdeas, setCustomProjectIdeas] = useState<PromptIdea[] | null>(null);
   const [customChatIdeas, setCustomChatIdeas] = useState<PromptIdea[] | null>(null);
   const [bankOffset, setBankOffset] = useState(0);
   const [isRefreshingIdeas, setIsRefreshingIdeas] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleFilesAdded = async (fileList: FileList | File[]) => {
+    setAttachError(null);
+    const remainingSlots = Math.max(0, 6 - attachments.length);
+    if (remainingSlots === 0) {
+      setAttachError('Maximum of 6 attachments per message.');
+      return;
+    }
+    const { attachments: nextItems, errors } = await readFilesAsAttachments(
+      Array.from(fileList).slice(0, remainingSlots),
+    );
+    if (nextItems.length > 0) {
+      setAttachments((prev) => [...prev, ...nextItems].slice(0, 6));
+    }
+    if (errors.length > 0) {
+      setAttachError(errors[0]);
+    }
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.files;
+    if (items && items.length > 0) {
+      e.preventDefault();
+      await handleFilesAdded(items);
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      await handleFilesAdded(e.dataTransfer.files);
+    }
+  };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const trimmed = promptInput.trim();
-    if (!trimmed || isStarting) return;
+    if ((!trimmed && attachments.length === 0) || isStarting) return;
+    const filesToSend = attachments.length > 0 ? [...attachments] : undefined;
     setPromptInput('');
+    setAttachments([]);
+    setAttachError(null);
     if (launchMode === 'project') {
-      await onStartNewProject(trimmed);
+      await onStartNewProject(trimmed, filesToSend);
     } else {
-      await onStartNewChat(trimmed);
+      await onStartNewChat(trimmed, filesToSend);
     }
   };
 
@@ -239,7 +285,7 @@ export default function StudioHome({
         <section className="space-y-6">
           <div className="text-center space-y-2.5 max-w-2xl mx-auto">
             <p className="text-xs font-medium tracking-wide text-slate-500 dark:text-[#9AA0A6]">
-              BuildStudio by Sablaizer
+              AizerStudio by Sablaizer
             </p>
             <h1 className="text-3xl sm:text-[38px] leading-[1.14] font-display font-semibold tracking-tight text-slate-900 dark:text-[#ECEEF1] text-balance">
               {launchMode === 'project'
@@ -247,22 +293,87 @@ export default function StudioHome({
                 : 'Start a focused engineering chat'}
             </h1>
             <p className="text-sm sm:text-[15px] text-slate-600 dark:text-[#9AA0A6] leading-relaxed">
-              Describe an app to stream live code and preview side-by-side, or switch to chat for architecture and debugging.
+              Describe an app or attach a screenshot to stream live code and preview side-by-side, or switch to chat for architecture and debugging.
             </p>
           </div>
 
           {/* Centered Elevated Prompt Composer */}
           <form onSubmit={handleSubmit} className="max-w-3xl mx-auto space-y-3">
-            <div className="rounded-3xl bg-white dark:bg-[#1A1B1E] border border-slate-200/90 dark:border-[#2E3035] focus-within:border-[#1A73E8] dark:focus-within:border-[#A8C7FA] transition-all p-4 sm:p-5 shadow-[0_8px_30px_rgb(15,23,42,0.05)] dark:shadow-[0_12px_36px_rgb(0,0,0,0.35)]">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,.ts,.tsx,.js,.jsx,.json,.md,.txt,.css,.html,.py,.sql,.svg,.csv,.yaml,.yml,.xml"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) {
+                  handleFilesAdded(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleDrop}
+              className={`rounded-3xl bg-white dark:bg-[#1A1B1E] border transition-all p-4 sm:p-5 shadow-[0_8px_30px_rgb(15,23,42,0.05)] dark:shadow-[0_12px_36px_rgb(0,0,0,0.35)] ${
+                isDragging
+                  ? 'border-[#1A73E8] dark:border-[#A8C7FA] ring-2 ring-[#1A73E8]/20'
+                  : 'border-slate-200/90 dark:border-[#2E3035] focus-within:border-[#1A73E8] dark:focus-within:border-[#A8C7FA]'
+              }`}
+            >
+              {attachments.length > 0 && (
+                <div className="flex flex-wrap gap-2 pb-3 mb-2 border-b border-slate-100 dark:border-[#26282C]">
+                  {attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="flex items-center gap-2 pl-2 pr-1.5 py-1.5 rounded-xl border border-slate-200 dark:border-[#2E3035] bg-slate-50 dark:bg-[#111214]"
+                    >
+                      {att.isImage && att.previewUrl ? (
+                        <img
+                          src={att.previewUrl}
+                          alt={att.name}
+                          className="w-7 h-7 rounded-md object-cover shrink-0"
+                        />
+                      ) : (
+                        <FileCode2 className="w-4 h-4 text-[#1A73E8] dark:text-[#A8C7FA] shrink-0" />
+                      )}
+                      <div className="min-w-0 max-w-[140px]">
+                        <div className="text-[11px] font-medium text-slate-800 dark:text-[#ECEEF1] truncate">
+                          {att.name}
+                        </div>
+                        <div className="text-[10px] text-slate-400 dark:text-[#7E8288]">
+                          {formatFileSize(att.size)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                        }
+                        className="p-1 rounded-md text-slate-400 hover:text-slate-800 dark:hover:text-[#ECEEF1] cursor-pointer"
+                        aria-label={`Remove ${att.name}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <textarea
                 rows={3}
                 value={promptInput}
                 onChange={(e) => setPromptInput(e.target.value)}
                 onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
                 placeholder={
                   launchMode === 'project'
-                    ? 'Describe your app idea (e.g., "Build a sprint planner with filters, drag-free priority moves, and persistence")...'
-                    : 'Ask anything, brainstorm system architecture, or paste code to review...'
+                    ? 'Describe your app idea or drop a wireframe/screenshot (e.g., "Build a sprint planner with filters and persistence")...'
+                    : 'Ask anything, drop files to review, or paste code...'
                 }
                 className="w-full bg-transparent text-[15px] text-slate-900 dark:text-[#ECEEF1] placeholder:text-slate-400 dark:placeholder:text-[#7E8288] focus:outline-none resize-none leading-relaxed"
               />
@@ -323,13 +434,23 @@ export default function StudioHome({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2.5">
-                  <span className="hidden sm:inline text-[11px] text-slate-400 dark:text-[#7E8288]">
-                    Press Ctrl/Cmd+K for quick commands
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isStarting}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-[#C4C7C5] bg-slate-100 dark:bg-[#222428] border border-slate-200 dark:border-[#34373D] hover:text-slate-900 dark:hover:text-[#ECEEF1] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                    title="Attach images, screenshots, or code files"
+                  >
+                    <Paperclip className="w-3.5 h-3.5" />
+                    <span>Attach</span>
+                  </button>
+                  <span className="hidden md:inline text-[11px] text-slate-400 dark:text-[#7E8288]">
+                    Ctrl/Cmd+K
                   </span>
                   <button
                     type="submit"
-                    disabled={!promptInput.trim() || isStarting}
+                    disabled={(!promptInput.trim() && attachments.length === 0) || isStarting}
                     aria-label={launchMode === 'project' ? 'Build project' : 'Start chat'}
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#1A73E8] dark:bg-[#A8C7FA] text-white dark:text-[#062E6F] text-xs font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity cursor-pointer whitespace-nowrap shrink-0"
                   >
@@ -349,9 +470,9 @@ export default function StudioHome({
               </div>
             </div>
 
-            {startError && (
+            {(attachError || startError) && (
               <p className="text-xs text-red-600 dark:text-red-400 text-center">
-                {startError}
+                {attachError || startError}
               </p>
             )}
           </form>
