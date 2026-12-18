@@ -10,20 +10,16 @@ import {
   Download,
   ExternalLink,
   FileCode2,
-  Film,
   Globe,
-  Image as ImageIcon,
   Loader2,
   Mic,
   Plus,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Trash2,
   Upload,
-  Video,
   Volume2,
   VolumeX,
   Wand2,
@@ -39,13 +35,6 @@ import type {
 import { formatFileSize, readFilesAsAttachments } from '../utils/attachments';
 import FormattedMessage from './FormattedMessage';
 
-export interface MediaRequestOptions {
-  mode?: 'chat' | 'image' | 'video';
-  aspectRatio?: string;
-  imageQuality?: 'standard' | 'hd';
-  duration?: string;
-}
-
 interface ChatWorkspaceProps {
   chatTitle: string;
   messages: ChatMessage[];
@@ -55,11 +44,7 @@ interface ChatWorkspaceProps {
   onChangeThinkingLevel: (t: ThinkingLevelOption) => void;
   systemInstruction: string;
   onChangeSystemInstruction: (s: string) => void;
-  onSendMessage: (
-    text: string,
-    attachments?: ChatAttachment[],
-    mediaOptions?: MediaRequestOptions,
-  ) => void;
+  onSendMessage: (text: string, attachments?: ChatAttachment[]) => void;
   onRegenerateLast: () => void;
   onClearChat: () => void;
   onStopStream: () => void;
@@ -75,23 +60,19 @@ interface ChatWorkspaceProps {
 const STARTER_CHAT_PROMPTS = [
   {
     label: 'Trending right now',
-    kind: 'send' as const,
     prompt: 'Search Reddit, X, and the web for the biggest AI, tech, and culture discussions happening right now.',
   },
   {
-    label: 'Create an image',
-    kind: 'image' as const,
-    prompt: 'A cinematic sunset over a futuristic coastal city with warm golden reflections',
-  },
-  {
-    label: 'Create a video',
-    kind: 'video' as const,
-    prompt: 'Slow cinematic drone shot gliding over misty emerald mountains at sunrise',
-  },
-  {
     label: 'Think outside the box',
-    kind: 'send' as const,
     prompt: 'Think outside the box and give me 5 original startup or product ideas nobody is building yet.',
+  },
+  {
+    label: 'Explain clearly',
+    prompt: 'Explain how modern transformer AI models work using a simple real-world analogy, then go deeper.',
+  },
+  {
+    label: 'Solve a coding challenge',
+    prompt: 'Design a resilient offline-first sync strategy in TypeScript with clean conflict resolution.',
   },
 ];
 
@@ -326,12 +307,6 @@ export default function ChatWorkspace({
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
 
-  const [mediaMode, setMediaMode] = useState<'chat' | 'image' | 'video'>('chat');
-  const [imageAspect, setImageAspect] = useState<'1:1' | '16:9' | '9:16' | '4:3'>('1:1');
-  const [imageQuality, setImageQuality] = useState<'standard' | 'hd'>('standard');
-  const [videoAspect, setVideoAspect] = useState<'16:9' | '9:16'>('16:9');
-  const [videoDuration, setVideoDuration] = useState<'5s' | '8s' | '10s'>('5s');
-
   const prefersReducedMotion = useReducedMotion();
 
   const feedEndRef = useRef<HTMLDivElement>(null);
@@ -395,12 +370,6 @@ export default function ChatWorkspace({
     if ((!trimmed && attachments.length === 0) || isStreaming) return;
     const outgoingText = trimmed;
     const outgoingAttachments = attachments.length > 0 ? [...attachments] : undefined;
-    const options: MediaRequestOptions | undefined =
-      mediaMode === 'image'
-        ? { mode: 'image', aspectRatio: imageAspect, imageQuality }
-        : mediaMode === 'video'
-          ? { mode: 'video', aspectRatio: videoAspect, duration: videoDuration }
-          : undefined;
 
     setInput('');
     setAttachments([]);
@@ -409,30 +378,7 @@ export default function ChatWorkspace({
     if (voice.status === 'recording') {
       voice.stopRecording();
     }
-    onSendMessage(outgoingText, outgoingAttachments, options);
-  };
-
-  const handleUseGeneratedImageInComposer = (
-    url: string,
-    mimeType: string,
-    targetMode: 'image' | 'video',
-  ) => {
-    const commaIdx = url.indexOf(',');
-    if (commaIdx < 0) return;
-    const base64Data = url.slice(commaIdx + 1);
-    const ext = mimeType.includes('jpeg') ? 'jpg' : 'png';
-    const nextAttachment: ChatAttachment = {
-      id: `gen_${Date.now()}`,
-      name: `aizer-frame.${ext}`,
-      mimeType,
-      size: Math.round((base64Data.length * 3) / 4),
-      isImage: true,
-      data: base64Data,
-      previewUrl: url,
-    };
-    setAttachments([nextAttachment]);
-    setMediaMode(targetMode);
-    requestAnimationFrame(() => textareaRef.current?.focus());
+    onSendMessage(outgoingText, outgoingAttachments);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -588,94 +534,6 @@ export default function ChatWorkspace({
 
       {/* ChatGPT-style Floating Rounded Composer */}
       <div className="rounded-[26px] bg-[#F4F4F4] dark:bg-[#2F2F2F] border border-black/[0.08] dark:border-white/[0.08] focus-within:border-black/20 dark:focus-within:border-white/20 transition-colors px-4 pt-3 pb-2.5 shadow-[0_2px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.28)]">
-        {/* Active Image or Video Creation Options Bar */}
-        {mediaMode !== 'chat' && (
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-black/5 dark:border-white/10">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-900 dark:text-white pr-1">
-                {mediaMode === 'image' ? (
-                  <ImageIcon className="w-3.5 h-3.5 text-[#0B57D0] dark:text-[#8AB4F8]" />
-                ) : (
-                  <Video className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-                )}
-                <span>{mediaMode === 'image' ? 'Image' : 'Video'}</span>
-              </span>
-
-              {mediaMode === 'image' ? (
-                <>
-                  {(['1:1', '16:9', '9:16', '4:3'] as const).map((ratio) => (
-                    <button
-                      key={ratio}
-                      type="button"
-                      onClick={() => setImageAspect(ratio)}
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                        imageAspect === ratio
-                          ? 'bg-slate-900 dark:bg-white text-white dark:text-black'
-                          : 'bg-black/5 dark:bg-white/10 text-slate-600 dark:text-[#CCCCCC] hover:bg-black/10 dark:hover:bg-white/15'
-                      }`}
-                    >
-                      {ratio}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setImageQuality((q) => (q === 'standard' ? 'hd' : 'standard'))
-                    }
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                      imageQuality === 'hd'
-                        ? 'bg-[#0B57D0] dark:bg-[#8AB4F8] text-white dark:text-[#062E6F]'
-                        : 'bg-black/5 dark:bg-white/10 text-slate-600 dark:text-[#CCCCCC]'
-                    }`}
-                  >
-                    {imageQuality === 'hd' ? 'HD' : 'Fast'}
-                  </button>
-                </>
-              ) : (
-                <>
-                  {(['16:9', '9:16'] as const).map((ratio) => (
-                    <button
-                      key={ratio}
-                      type="button"
-                      onClick={() => setVideoAspect(ratio)}
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                        videoAspect === ratio
-                          ? 'bg-slate-900 dark:bg-white text-white dark:text-black'
-                          : 'bg-black/5 dark:bg-white/10 text-slate-600 dark:text-[#CCCCCC] hover:bg-black/10 dark:hover:bg-white/15'
-                      }`}
-                    >
-                      {ratio}
-                    </button>
-                  ))}
-                  {(['5s', '8s', '10s'] as const).map((dur) => (
-                    <button
-                      key={dur}
-                      type="button"
-                      onClick={() => setVideoDuration(dur)}
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                        videoDuration === dur
-                          ? 'bg-slate-900 dark:bg-white text-white dark:text-black'
-                          : 'bg-black/5 dark:bg-white/10 text-slate-600 dark:text-[#CCCCCC] hover:bg-black/10 dark:hover:bg-white/15'
-                      }`}
-                    >
-                      {dur}
-                    </button>
-                  ))}
-                </>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setMediaMode('chat')}
-              className="p-0.5 rounded-full text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
-              aria-label="Exit media mode"
-              title="Back to normal chat"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
 
         {/* Staged Attachment Previews */}
         {attachments.length > 0 && (
@@ -727,17 +585,13 @@ export default function ChatWorkspace({
               ? 'Listening... tap stop when done speaking'
               : voice.status === 'transcribing'
                 ? 'Transcribing voice...'
-                : mediaMode === 'image'
-                  ? 'Describe an image to create, or attach a photo to edit...'
-                  : mediaMode === 'video'
-                    ? 'Describe a video scene, or attach an image to animate...'
-                    : 'Ask anything'
+                : 'Ask anything'
           }
           className="w-full bg-transparent text-[15px] text-slate-900 dark:text-[#ECECEC] placeholder:text-slate-500 dark:placeholder:text-[#8E8E8E] focus:outline-none resize-none leading-relaxed min-h-[28px] max-h-[200px] py-0.5"
         />
 
         <div className="flex items-center justify-between gap-2 pt-2">
-          <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
+          <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -750,55 +604,20 @@ export default function ChatWorkspace({
 
             <button
               type="button"
-              onClick={() => {
-                setMediaMode('chat');
-                onToggleWebSearch();
-              }}
+              onClick={onToggleWebSearch}
               title={
                 webSearchEnabled
                   ? 'Live Web & Social Search is ON'
                   : 'Live Web & Social Search is OFF'
               }
               className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full text-xs font-medium transition-colors cursor-pointer shrink-0 ${
-                mediaMode === 'chat' && webSearchEnabled
+                webSearchEnabled
                   ? 'bg-[#E5F0FF] dark:bg-[#1E3A5F] text-[#0B57D0] dark:text-[#8AB4F8]'
                   : 'text-slate-600 dark:text-[#B4B4B4] hover:bg-black/5 dark:hover:bg-white/10'
               }`}
             >
               <Globe className="w-3.5 h-3.5" />
               <span>Search</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                setMediaMode((m) => (m === 'image' ? 'chat' : 'image'))
-              }
-              title="Generate or edit an image"
-              className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full text-xs font-medium transition-colors cursor-pointer shrink-0 ${
-                mediaMode === 'image'
-                  ? 'bg-[#E5F0FF] dark:bg-[#1E3A5F] text-[#0B57D0] dark:text-[#8AB4F8]'
-                  : 'text-slate-600 dark:text-[#B4B4B4] hover:bg-black/5 dark:hover:bg-white/10'
-              }`}
-            >
-              <ImageIcon className="w-3.5 h-3.5" />
-              <span>Image</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                setMediaMode((m) => (m === 'video' ? 'chat' : 'video'))
-              }
-              title="Create a video or animate an image"
-              className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full text-xs font-medium transition-colors cursor-pointer shrink-0 ${
-                mediaMode === 'video'
-                  ? 'bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300'
-                  : 'text-slate-600 dark:text-[#B4B4B4] hover:bg-black/5 dark:hover:bg-white/10'
-              }`}
-            >
-              <Video className="w-3.5 h-3.5" />
-              <span>Video</span>
             </button>
 
             <button
@@ -1095,15 +914,7 @@ export default function ChatWorkspace({
                   <button
                     key={item.label}
                     type="button"
-                    onClick={() => {
-                      if (item.kind === 'image' || item.kind === 'video') {
-                        setMediaMode(item.kind);
-                        setInput(item.prompt);
-                        requestAnimationFrame(() => textareaRef.current?.focus());
-                      } else {
-                        onSendMessage(item.prompt);
-                      }
-                    }}
+                    onClick={() => onSendMessage(item.prompt)}
                     disabled={isStreaming}
                     className="px-3.5 py-2 rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#2A2A2A] hover:bg-black/[0.03] dark:hover:bg-white/[0.08] text-xs font-medium text-slate-700 dark:text-[#DCDCDC] transition-colors cursor-pointer"
                   >
@@ -1206,14 +1017,7 @@ export default function ChatWorkspace({
                                 )}
                               </div>
                             ) : msg.isStreaming && !msg.text ? (
-                              msg.mediaStatus ? (
-                                <div className="inline-flex items-center gap-2.5 py-2 px-3.5 rounded-2xl bg-[#F4F4F4] dark:bg-[#2A2A2A] border border-black/[0.06] dark:border-white/[0.08]">
-                                  <Loader2 className="w-4 h-4 animate-spin text-[#0B57D0] dark:text-[#8AB4F8]" />
-                                  <span className="text-xs font-medium text-slate-700 dark:text-[#E5E5E5]">
-                                    {msg.mediaStatus}
-                                  </span>
-                                </div>
-                              ) : msg.searchStatus ? (
+                              msg.searchStatus ? (
                                 <div className="inline-flex items-center gap-2.5 py-1.5 px-3 rounded-full bg-[#F4F4F4] dark:bg-[#2A2A2A] border border-black/[0.06] dark:border-white/[0.08]">
                                   <div className="flex items-center -space-x-1.5">
                                     {SEARCH_PLATFORMS.map((plat, idx) => (
@@ -1250,104 +1054,7 @@ export default function ChatWorkspace({
                                 </div>
                               )
                             ) : (
-                              <>
-                                {msg.generatedMedia && msg.generatedMedia.length > 0 && (
-                                  <div className="space-y-3">
-                                    {msg.generatedMedia.map((gm) =>
-                                      gm.kind === 'image' ? (
-                                        <div
-                                          key={gm.id}
-                                          className="inline-block max-w-md rounded-2xl overflow-hidden border border-black/10 dark:border-white/12 bg-[#F8F8F8] dark:bg-[#2A2A2A]"
-                                        >
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setLightboxImage({
-                                                url: gm.url,
-                                                name: gm.prompt || 'aizerstudio-image.png',
-                                              })
-                                            }
-                                            className="block w-full cursor-pointer"
-                                          >
-                                            <img
-                                              src={gm.url}
-                                              alt={gm.prompt || 'Generated image'}
-                                              className="w-full max-h-[420px] object-contain bg-black/5 dark:bg-black/30"
-                                            />
-                                          </button>
-                                          <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 border-t border-black/5 dark:border-white/10">
-                                            <div className="flex items-center gap-1.5">
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  handleUseGeneratedImageInComposer(
-                                                    gm.url,
-                                                    gm.mimeType,
-                                                    'image',
-                                                  )
-                                                }
-                                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-700 dark:text-[#DCDCDC] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                                              >
-                                                <Sparkles className="w-3 h-3" />
-                                                <span>Edit</span>
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  handleUseGeneratedImageInComposer(
-                                                    gm.url,
-                                                    gm.mimeType,
-                                                    'video',
-                                                  )
-                                                }
-                                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-700 dark:text-[#DCDCDC] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                                              >
-                                                <Film className="w-3 h-3" />
-                                                <span>Animate</span>
-                                              </button>
-                                            </div>
-                                            <a
-                                              href={gm.url}
-                                              download={`aizerstudio-image-${gm.id}.png`}
-                                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-700 dark:text-[#DCDCDC] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-                                            >
-                                              <Download className="w-3 h-3" />
-                                              <span>Save</span>
-                                            </a>
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        <div
-                                          key={gm.id}
-                                          className="max-w-lg rounded-2xl overflow-hidden border border-black/10 dark:border-white/12 bg-black"
-                                        >
-                                          <video
-                                            src={gm.url}
-                                            controls
-                                            playsInline
-                                            loop
-                                            className="w-full max-h-[420px] bg-black"
-                                          />
-                                          <div className="px-3 py-2 bg-[#F8F8F8] dark:bg-[#2A2A2A] flex items-center justify-between gap-2 border-t border-black/5 dark:border-white/10">
-                                            <span className="text-[11px] text-slate-500 dark:text-[#A3A3A3] truncate">
-                                              {gm.prompt || 'Generated video'}
-                                            </span>
-                                            <a
-                                              href={gm.url}
-                                              download={`aizerstudio-video-${gm.id}.mp4`}
-                                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-700 dark:text-[#DCDCDC] hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
-                                            >
-                                              <Download className="w-3 h-3" />
-                                              <span>Save MP4</span>
-                                            </a>
-                                          </div>
-                                        </div>
-                                      ),
-                                    )}
-                                  </div>
-                                )}
-                                {msg.text && <FormattedMessage text={msg.text} />}
-                              </>
+                              <FormattedMessage text={msg.text} />
                             )}
 
                             {/* ChatGPT-style Clean Action Row with Collapsible Sources Tab */}

@@ -25,7 +25,6 @@ import type {
   ChatAttachment,
   ChatMessage,
   ConsoleEntry,
-  GeneratedMedia,
   GroundingSource,
   ModelId,
   Project,
@@ -74,51 +73,19 @@ function loadInitialProjects(): Project[] {
 function stripHeavyAttachments(list: Project[]): Project[] {
   return list.map((p) => ({
     ...p,
-    chatHistory: p.chatHistory.map((m) => {
-      const hasAtt = Boolean(m.attachments && m.attachments.length > 0);
-      const hasDataMedia = Boolean(
-        m.generatedMedia?.some((gm) => gm.url.startsWith('data:')),
-      );
-      if (!hasAtt && !hasDataMedia) return m;
-      return {
-        ...m,
-        attachments: hasAtt
-          ? m.attachments!.map((att) => ({
+    chatHistory: p.chatHistory.map((m) =>
+      m.attachments && m.attachments.length > 0
+        ? {
+            ...m,
+            attachments: m.attachments.map((att) => ({
               ...att,
               data: '',
               previewUrl: undefined,
-            }))
-          : m.attachments,
-        generatedMedia: hasDataMedia
-          ? m.generatedMedia!.filter((gm) => !gm.url.startsWith('data:'))
-          : m.generatedMedia,
-      };
-    }),
+            })),
+          }
+        : m,
+    ),
   }));
-}
-
-function detectRequestedMediaMode(prompt: string): 'image' | 'video' | null {
-  const clean = prompt.trim();
-  if (!clean || clean.length > 350) return null;
-  if (/\b(in react|in css|in html|in python|in javascript|in typescript|code|component|function|api|script|tutorial|how do i|how to)\b/i.test(clean)) {
-    return null;
-  }
-  if (
-    /^(generate|create|make|render|produce|animate)\s+(me\s+)?(an?|the)?\s*(short\s+)?(cinematic\s+|realistic\s+|3d\s+|cartoon\s+|anime\s+)?(video|clip|animation|movie)\b/i.test(
-      clean,
-    ) ||
-    /^animate\s+(this|the)\s+(image|photo|picture)\b/i.test(clean)
-  ) {
-    return 'video';
-  }
-  if (
-    /^(generate|create|make|draw|paint|sketch|render|design)\s+(me\s+)?(an?|the)?\s*(new\s+)?(realistic\s+|cinematic\s+|3d\s+|cartoon\s+|anime\s+|high[- ]res\s+|4k\s+|2k\s+)?(image|picture|photo|illustration|artwork|logo|poster|portrait|wallpaper)\b/i.test(
-      clean,
-    )
-  ) {
-    return 'image';
-  }
-  return null;
 }
 
 function persistProjectsSafely(list: Project[]) {
@@ -681,22 +648,9 @@ export default function App() {
       promptText: string,
       overrideChat?: Project,
       attachments?: ChatAttachment[],
-      mediaOptions?: {
-        mode?: 'chat' | 'image' | 'video';
-        aspectRatio?: string;
-        imageQuality?: 'standard' | 'hd';
-        duration?: string;
-      },
     ) => {
       const targetChat = overrideChat || activeProject;
       if (!targetChat || isStreaming) return;
-
-      const requestedMediaMode =
-        mediaOptions?.mode === 'image' || mediaOptions?.mode === 'video'
-          ? mediaOptions.mode
-          : mediaOptions?.mode === 'chat'
-            ? null
-            : detectRequestedMediaMode(promptText);
 
       const userMsg: ChatMessage = {
         id: `msg_${Date.now()}_u`,
@@ -713,12 +667,6 @@ export default function App() {
         text: '',
         timestamp: Date.now(),
         isStreaming: true,
-        mediaStatus:
-          requestedMediaMode === 'video'
-            ? 'Creating video... (this takes ~30–60s)'
-            : requestedMediaMode === 'image'
-              ? 'Generating image...'
-              : undefined,
       };
 
       const chatId = targetChat.id;
@@ -739,186 +687,6 @@ export default function App() {
       setIsStreaming(true);
       const controller = new AbortController();
       abortRef.current = controller;
-
-      if (requestedMediaMode === 'image' || requestedMediaMode === 'video') {
-        try {
-          const serializedAttachments = attachments?.map((a) => ({
-            name: a.name,
-            mimeType: a.mimeType,
-            isImage: a.isImage,
-            data: a.data,
-          }));
-
-          const startRes = await fetch('/api/studio/media', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              mode: requestedMediaMode,
-              prompt: promptText,
-              aspectRatio: mediaOptions?.aspectRatio,
-              imageQuality: mediaOptions?.imageQuality,
-              duration: mediaOptions?.duration,
-              attachments: serializedAttachments,
-            }),
-          });
-
-          const startData = (await startRes.json()) as {
-            status?: string;
-            interactionId?: string;
-            caption?: string;
-            error?: string;
-            media?: Array<{
-              kind: 'image' | 'video';
-              url: string;
-              mimeType: string;
-              aspectRatio?: string;
-            }>;
-          };
-
-          if (!startRes.ok) {
-            throw new Error(startData.error || `Media generation failed (${startRes.status})`);
-          }
-
-          let finalMediaList = startData.media || [];
-          const captionText = startData.caption || '';
-
-          if (
-            requestedMediaMode === 'video' &&
-            startData.status !== 'completed' &&
-            startData.interactionId
-          ) {
-            const startedAt = Date.now();
-            const pollUrl = `/api/studio/media?interactionId=${encodeURIComponent(startData.interactionId)}`;
-
-            while (!controller.signal.aborted) {
-              await new Promise<void>((resolve, reject) => {
-                const timer = window.setTimeout(resolve, 3000);
-                controller.signal.addEventListener(
-                  'abort',
-                  () => {
-                    window.clearTimeout(timer);
-                    reject(new DOMException('Aborted', 'AbortError'));
-                  },
-                  { once: true },
-                );
-              });
-
-              const elapsed = Math.round((Date.now() - startedAt) / 1000);
-              setProjects((prev) =>
-                prev.map((p) =>
-                  p.id === chatId
-                    ? {
-                        ...p,
-                        chatHistory: p.chatHistory.map((m) =>
-                          m.id === assistantMsgId
-                            ? { ...m, mediaStatus: `Rendering video... ${elapsed}s` }
-                            : m,
-                        ),
-                      }
-                    : p,
-                ),
-              );
-
-              const pollRes = await fetch(pollUrl, {
-                cache: 'no-store',
-                signal: controller.signal,
-              });
-              const pollData = (await pollRes.json()) as {
-                status?: string;
-                error?: string;
-                media?: Array<{
-                  kind: 'image' | 'video';
-                  url: string;
-                  mimeType: string;
-                  aspectRatio?: string;
-                }>;
-              };
-
-              if (!pollRes.ok || pollData.status === 'failed') {
-                throw new Error(pollData.error || 'Video generation failed.');
-              }
-
-              if (pollData.status === 'completed' && pollData.media?.length) {
-                finalMediaList = pollData.media;
-                break;
-              }
-
-              if (elapsed > 240) {
-                throw new Error('Video generation timed out. Please try a shorter 5s clip.');
-              }
-            }
-          }
-
-          const mappedMedia: GeneratedMedia[] = finalMediaList.map((item, idx) => ({
-            id: `media_${Date.now()}_${idx}`,
-            kind: item.kind,
-            url: item.url,
-            mimeType: item.mimeType,
-            prompt: promptText,
-            aspectRatio: item.aspectRatio || mediaOptions?.aspectRatio,
-          }));
-
-          setProjects((prev) =>
-            prev.map((p) =>
-              p.id === chatId
-                ? {
-                    ...p,
-                    updatedAt: Date.now(),
-                    chatHistory: p.chatHistory.map((m) =>
-                      m.id === assistantMsgId
-                        ? {
-                            ...m,
-                            text:
-                              captionText ||
-                              (requestedMediaMode === 'video'
-                                ? 'Created your video.'
-                                : 'Generated your image.'),
-                            generatedMedia: mappedMedia,
-                            mediaStatus: undefined,
-                            isStreaming: false,
-                          }
-                        : m,
-                    ),
-                  }
-                : p,
-            ),
-          );
-        } catch (err) {
-          const isAbort = err instanceof DOMException && err.name === 'AbortError';
-          const errorMessage = isAbort
-            ? 'Cancelled.'
-            : isTransientNetworkError(err)
-              ? await diagnoseNetworkFailure()
-              : err instanceof Error
-                ? err.message
-                : 'Media generation failed.';
-          setProjects((prev) =>
-            prev.map((p) =>
-              p.id === chatId
-                ? {
-                    ...p,
-                    chatHistory: p.chatHistory.map((m) =>
-                      m.id === assistantMsgId
-                        ? {
-                            ...m,
-                            isStreaming: false,
-                            mediaStatus: undefined,
-                            error: isAbort ? undefined : errorMessage,
-                            text: isAbort ? 'Generation cancelled.' : m.text,
-                          }
-                        : m,
-                    ),
-                  }
-                : p,
-            ),
-          );
-        } finally {
-          setIsStreaming(false);
-          abortRef.current = null;
-        }
-        return;
-      }
 
       let buffer = '';
 
@@ -1806,8 +1574,8 @@ export default function App() {
                       updatedAt: Date.now(),
                     }))
                   }
-                  onSendMessage={(text, attachments, mediaOptions) =>
-                    handleSendChatMessage(text, undefined, attachments, mediaOptions)
+                  onSendMessage={(text, attachments) =>
+                    handleSendChatMessage(text, undefined, attachments)
                   }
                   onRegenerateLast={handleRegenerateLastChat}
                   onClearChat={handleClearChat}

@@ -8,7 +8,6 @@ import {
   handleBuild,
   handleChat,
   handleHealth,
-  handleMedia,
   handlePlan,
   handleSuggestions,
   handleTranscribe,
@@ -40,7 +39,6 @@ async function startServer() {
   app.all('/api/studio/audit', (req: Request, res: Response) => handleAudit(req, res));
   app.all('/api/studio/suggestions', (req: Request, res: Response) => handleSuggestions(req, res));
   app.all('/api/studio/transcribe', (req: Request, res: Response) => handleTranscribe(req, res));
-  app.all('/api/studio/media', (req: Request, res: Response) => handleMedia(req, res));
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
